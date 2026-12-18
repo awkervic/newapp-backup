@@ -4,7 +4,7 @@ Windows 桌面备份工具。把多个文件和文件夹打成一个 ZIP 或 7z 
 
 [下载安装包](https://github.com/awkervic/newapp-backup/releases) · [更新日志](CHANGELOG.md) · [报告问题](https://github.com/awkervic/newapp-backup/issues)
 
-本文介绍 master 分支。已发布安装包的功能以对应版本说明为准。
+**[v0.1.7 升级提醒](CHANGELOG.md)**　已开启本地保留策略的任务将在下一次成功备份后清理过期文件，升级前请核对保留天数。
 
 ## 完成第一次备份
 
