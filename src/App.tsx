@@ -1,28 +1,13 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { TaskList } from "./components/TaskList";
 import { CreateTaskModal } from "./components/CreateTaskModal";
 import { SettingsPanel } from "./components/SettingsPanel";
 
-export interface Task {
-  id: string;
-  name: string;
-  sourcePaths: string[];
-  destination: {
-    type: "local" | "webdav";
-    path: string;
-    webdavUrl?: string;
-    webdavUser?: string;
-    webdavPassword?: string;
-  };
-  options: {
-    format: "zip" | "7z";
-    compressionLevel: number;
-    password?: string;
-  };
-  schedule?: string;
-  retentionDays?: number;
-  lastBackup?: string;
-  status?: "idle" | "running" | "completed" | "error";
+import type { BackupTaskConfig } from "./global";
+import { taskConfig } from "./taskConfig";
+
+export interface Task extends BackupTaskConfig {
+  status?: "idle" | "running" | "completed" | "warning" | "error";
   progress?: { percent: number; currentFile: string };
 }
 
@@ -40,14 +25,36 @@ export default function App() {
   const [backingUp, setBackingUp] = useState(false);
   const [draggedPaths, setDraggedPaths] = useState<string[] | undefined>(undefined);
 
-  // Load tasks on startup
-  useEffect(() => {
-    window.api.backup.listTasks().then((loadedTasks) => {
-      if (loadedTasks) {
-        setTasks(loadedTasks);
-      }
-    });
+  const latest = useRef<Task[]>([]);
+  const pendingSave = useRef(Promise.resolve());
+  const [loaded, setLoaded] = useState(false);
+  const [message, setMessage] = useState("");
+
+  // Serialize snapshots outside React state updaters, which StrictMode may replay.
+  const changeTasks = useCallback((update: (prev: Task[]) => Task[], save = false) => {
+    const next = update(latest.current);
+    latest.current = next;
+    setTasks(next);
+    if (!save) return Promise.resolve();
+    const snapshot = next.map(taskConfig);
+    pendingSave.current = pendingSave.current
+      .then(() => window.api.backup.saveTasks(snapshot))
+      .then(() => setMessage(""))
+      .catch(() => setMessage("任务未能保存到磁盘，请检查写入权限和磁盘空间。"));
+    return pendingSave.current;
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    window.api.backup.listTasks().then(items => {
+      if (!active) return;
+      changeTasks(() => items);
+      setLoaded(true);
+    }).catch(() => {
+      if (active) setMessage("读取任务失败，请重新启动应用。");
+    });
+    return () => { active = false; };
+  }, [changeTasks]);
 
   // Listen for file drop events
   useEffect(() => {
@@ -60,132 +67,51 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Listen for backup progress from main process
-  useEffect(() => {
-    const unsubscribe = window.api.app.onBackupProgress((progress: any) => {
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === progress.taskId
-            ? {
-                ...t,
-                status: progress.status === "running" ? "running" as const : t.status,
-                progress: {
-                  percent: progress.percent,
-                  currentFile: progress.currentFile,
-                },
-                lastBackup:
-                  progress.status === "completed"
-                    ? new Date().toLocaleString()
-                    : t.lastBackup,
-              }
-            : t
-        )
-      );
+  useEffect(() => window.api.app.onBackupProgress(progress => {
+    if (!latest.current.some(task => task.id === progress.taskId)) return;
+    const completed = progress.status === "completed";
+    changeTasks(prev => prev.map(task => task.id !== progress.taskId ? task : {
+      ...task,
+      status: progress.status,
+      progress: progress.status === "running"
+        ? { percent: progress.percent, currentFile: progress.currentFile }
+        : undefined,
+      lastBackup: completed ? new Date().toLocaleString() : task.lastBackup,
+    }), completed);
+  }), [changeTasks]);
 
-      // Update final status
-      setTasks((prev) => {
-        const next = prev.map((t) => {
-          if (t.id !== progress.taskId) return t;
-          if (progress.status === "completed") return { ...t, status: "completed" as const, progress: undefined };
-          if (progress.status === "error") return { ...t, status: "error" as const, progress: undefined };
-          return t;
-        });
+  const addTask = (task: Omit<Task, "id" | "status">) => {
+    changeTasks(prev => [...prev, { ...task, id: generateId(), status: "idle" }], true);
+  };
 
-        if (progress.status === "completed") {
-          const tasksToSave = next.map(t => ({
-            id: t.id,
-            name: t.name,
-            sourcePaths: t.sourcePaths,
-            destination: t.destination,
-            options: t.options,
-            schedule: t.schedule,
-            retentionDays: t.retentionDays,
-            lastBackup: t.lastBackup
-          }));
-          window.api.backup.saveTasks(tasksToSave);
-        }
-        return next;
-      });
-    });
-    return unsubscribe;
-  }, []);
+  const updateTask = (id: string, updates: Omit<Task, "id" | "status">) => {
+    changeTasks(prev => prev.map(t => t.id === id ? { ...t, ...updates } : t), true);
+  };
 
-  const saveTasksToBackend = useCallback((currentTasks: Task[]) => {
-    const tasksToSave = currentTasks.map(t => ({
-      id: t.id,
-      name: t.name,
-      sourcePaths: t.sourcePaths,
-      destination: t.destination,
-      options: t.options,
-      schedule: t.schedule,
-      retentionDays: t.retentionDays,
-      lastBackup: t.lastBackup
-    }));
-    window.api.backup.saveTasks(tasksToSave);
-  }, []);
-
-  const addTask = useCallback((task: Omit<Task, "id" | "status">) => {
-    const newTask: Task = { ...task, id: generateId(), status: "idle" };
-    setTasks((prev) => {
-      const next = [...prev, newTask];
-      saveTasksToBackend(next);
+  const deleteTask = (id: string) => {
+    changeTasks(prev => prev.filter(t => t.id !== id), true);
+    setSelectedTaskIds(prev => {
+      const next = new Set(prev);
+      next.delete(id);
       return next;
     });
-  }, [saveTasksToBackend]);
-
-  const updateTask = useCallback((id: string, updates: Omit<Task, "id" | "status">) => {
-    setTasks((prev) => {
-      const next = prev.map((t) => (t.id === id ? { ...t, ...updates } : t));
-      saveTasksToBackend(next);
-      return next;
-    });
-  }, [saveTasksToBackend]);
-
-  const deleteTask = useCallback((id: string) => {
-    setTasks((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      saveTasksToBackend(next);
-      return next;
-    });
-  }, [saveTasksToBackend]);
+  };
 
   const startBackup = useCallback(async (id: string) => {
-    const task = tasks.find((t) => t.id === id);
+    const task = latest.current.find(t => t.id === id);
     if (!task || task.status === "running") return;
-
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === id ? { ...t, status: "running" as const, progress: { percent: 0, currentFile: "准备中..." } } : t
-      )
-    );
-
+    changeTasks(prev => prev.map(t => t.id === id
+      ? { ...t, status: "running", progress: { percent: 0, currentFile: "准备中..." } }
+      : t));
     try {
-      const result = await window.api.backup.start({
-        id: task.id,
-        name: task.name,
-        sourcePaths: task.sourcePaths,
-        destination: task.destination,
-        options: task.options,
-        schedule: task.schedule,
-      });
-
-      if (!result.success) {
-        setTasks((prev) =>
-          prev.map((t) =>
-            t.id === id
-              ? { ...t, status: "error" as const, progress: undefined }
-              : t
-          )
-        );
-      }
+      const result = await window.api.backup.start(taskConfig(task));
+      if (result.success) return;
     } catch {
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === id ? { ...t, status: "error" as const, progress: undefined } : t
-        )
-      );
+      // A rejected IPC request never emits progress.
     }
-  }, [tasks]);
+    changeTasks(prev => prev.map(t => t.id === id
+      ? { ...t, status: "error", progress: undefined } : t));
+  }, [changeTasks]);
 
   const runAllBackups = useCallback(async () => {
     setBackingUp(true);
@@ -222,9 +148,11 @@ export default function App() {
     setEditingTask(task);
   }, []);
 
+  if (!loaded) return <p className="p-6">{message || "正在读取任务…"}</p>;
+
   return (
     <div className="h-screen flex flex-col">
-      {/* Title bar */}
+      {message && <p role="alert" className="px-6 py-2 text-red-400">{message}</p>}
       <header className="flex items-center justify-between px-6 py-4 border-b border-gray-800 bg-gray-900/50 backdrop-blur-sm">
         <div className="flex items-center gap-3">
           <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-sm font-bold">
@@ -233,7 +161,7 @@ export default function App() {
           <h1 className="text-lg font-semibold text-gray-100">NewApp Backup</h1>
         </div>
         <div className="flex items-center gap-2">
-          {tasks.length > 0 && (
+          {normalTasks.length > 0 && (
             <>
               <button
                 onClick={runAllBackups}
@@ -333,43 +261,12 @@ export default function App() {
         <SettingsPanel 
           onClose={() => setShowSettings(false)} 
           configBackupTask={tasks.find(t => t.id === "__app_config_backup__")}
-          onSaveConfigBackup={async (taskConfig) => {
-            if (taskConfig === null) {
-              const next = tasks.filter(t => t.id !== "__app_config_backup__");
-              setTasks(next);
-              const tasksToSave = next.map(t => ({
-                id: t.id,
-                name: t.name,
-                sourcePaths: t.sourcePaths,
-                destination: t.destination,
-                options: t.options,
-                schedule: t.schedule,
-                retentionDays: t.retentionDays,
-                lastBackup: t.lastBackup
-              }));
-              await window.api.backup.saveTasks(tasksToSave);
-            } else {
-              const existing = tasks.find(t => t.id === "__app_config_backup__");
-              let next: Task[];
-              if (existing) {
-                next = tasks.map(t => t.id === "__app_config_backup__" ? { ...t, ...taskConfig } : t);
-              } else {
-                next = [...tasks, { ...taskConfig, id: "__app_config_backup__", status: "idle" as const }];
-              }
-              setTasks(next);
-              const tasksToSave = next.map(t => ({
-                id: t.id,
-                name: t.name,
-                sourcePaths: t.sourcePaths,
-                destination: t.destination,
-                options: t.options,
-                schedule: t.schedule,
-                retentionDays: t.retentionDays,
-                lastBackup: t.lastBackup
-              }));
-              await window.api.backup.saveTasks(tasksToSave);
-            }
-          }}
+          onSaveConfigBackup={config => changeTasks(prev => {
+            const id = "__app_config_backup__";
+            if (!config) return prev.filter(t => t.id !== id);
+            if (!prev.some(t => t.id === id)) return [...prev, { ...config, id, status: "idle" }];
+            return prev.map(t => t.id === id ? { ...t, ...config } : t);
+          }, true)}
           onStartConfigBackup={async () => {
             await startBackup("__app_config_backup__");
           }}

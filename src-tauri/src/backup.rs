@@ -5,7 +5,7 @@ use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tauri::{AppHandle, Emitter, Manager};
-use chrono::{Local, TimeZone};
+use chrono::Local;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,6 +39,8 @@ pub struct BackupTask {
     pub options: BackupOptions,
     pub schedule: Option<String>,
     pub retention_days: Option<u32>,
+    #[serde(default)]
+    pub last_backup: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -95,7 +97,17 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
 
     emit_progress(0, "正在准备备份...", "running", None);
 
-    // Determine local archive output path
+    if !matches!(task.destination.r#type.as_str(), "local" | "webdav")
+        || !matches!(task.options.format.as_str(), "zip" | "7z")
+        || task.name.trim().is_empty()
+        || task.name.contains(|c: char| r#"\/:*?"<>|"#.contains(c) || c.is_control())
+        || (task.destination.r#type == "local" && task.destination.path.trim().is_empty())
+        || task.source_paths.is_empty()
+    {
+        let msg = "请检查任务名称、备份来源、目标和压缩格式".to_string();
+        emit_progress(0, "备份失败", "error", Some(msg.clone()));
+        return Err(msg);
+    }
     let is_local = task.destination.r#type == "local";
     let archive_dir = if is_local {
         PathBuf::from(&task.destination.path)
@@ -126,9 +138,11 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
         return Err(err_msg);
     }
 
-    // Collect files list to calculate progress
-    let all_files = collect_files(&task.source_paths);
-    let total_files = all_files.len();
+    // Count off the async runtime without retaining every file path.
+    let sources = task.source_paths.clone();
+    let total_files = tokio::task::spawn_blocking(move || crate::scan_sources(&sources).file_count)
+        .await
+        .unwrap_or(0);
 
     // Build 7za arguments
     let is_zip = task.options.format == "zip";
@@ -184,7 +198,7 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
 
     let stdout = child.stdout.take().unwrap();
     let mut reader = BufReader::new(stdout).lines();
-    let mut processed_count = 0;
+    let mut processed_count = 0u64;
     let compress_max = if is_local { 100u32 } else { 50u32 };
 
     // Read stdout for progress updates
@@ -199,7 +213,7 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
             };
 
             let percent = if total_files > 0 {
-                std::cmp::min((processed_count as u32 * compress_max) / total_files as u32, compress_max)
+                ((processed_count.min(total_files) * u64::from(compress_max)) / total_files) as u32
             } else {
                 compress_max / 2
             };
@@ -224,14 +238,16 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
     }
 
     if is_local {
-        emit_progress(100, "备份完成", "completed", None);
-        return Ok(());
-    }
-
-    emit_progress(50, "压缩完成，开始上传...", "running", None);
-
-    // 2. Upload to WebDAV if destination is WebDAV
-    if task.destination.r#type == "webdav" {
+        // A warning can mean skipped files. Never prune good backups in that case.
+        if exit_code == 0 && archive_path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            if let Some(days) = task.retention_days.filter(|d| *d > 0) {
+                if let Err(err) = cleanup_old_backups(&archive_dir, &clean_name, &task.options.format, days) {
+                    log::warn!("历史备份清理失败: {}", err);
+                }
+            }
+        }
+    } else {
+        emit_progress(50, "压缩完成，开始上传...", "running", None);
         let is_config_backup = task.id == "__app_config_backup__";
         if let Err(e) = upload_to_webdav(app.clone(), task_id.clone(), &archive_path, &backup_file_name, &task.destination, is_config_backup).await {
             let err_msg = format!("上传至 WebDAV 失败: {}", e);
@@ -240,16 +256,12 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
         }
     }
 
-    emit_progress(100, "备份完成", "completed", None);
-
-    // Retention policy cleanup for local backups
-    if is_local {
-        if let Some(days) = task.retention_days {
-            if days > 0 {
-                let _ = cleanup_old_backups(&archive_dir, &clean_name, &task.options.format, days);
-            }
-        }
+    if exit_code == 1 {
+        emit_progress(100, "部分文件可能未备份", "warning", None);
+    } else {
+        emit_progress(100, "备份完成", "completed", None);
     }
+
     Ok(())
 }
 
@@ -363,7 +375,7 @@ async fn upload_to_webdav(
     while attempts < max_attempts {
         attempts += 1;
         if attempts > 1 {
-            let msg = format!("上传出错，5秒后进行第 {}/{} 次重试...", attempts, max_attempts);
+            let msg = format!("上传出错，5秒后进行第 {}/{} 次重试...", attempts - 1, max_attempts - 1);
             let _ = app.emit("backup:progress", BackupProgress {
                 task_id: task_id.clone(),
                 percent: 50,
@@ -430,7 +442,7 @@ async fn upload_to_webdav(
                 } else {
                     let status = res.status();
                     let body_text = res.text().await.unwrap_or_default();
-                    let detail = if body_text.len() > 200 { &body_text[..200] } else { &body_text };
+                    let detail: String = body_text.chars().take(200).collect();
                     last_error = Some(format!(
                         "WebDAV 返回错误 {}: {}{}",
                         status.as_u16(),
@@ -451,37 +463,6 @@ async fn upload_to_webdav(
     let _ = fs::remove_file(local_path);
 
     Err(last_error.unwrap_or_else(|| "Unknown upload error".into()))
-}
-
-fn collect_files(source_paths: &[String]) -> Vec<PathBuf> {
-    let mut all_files = Vec::new();
-    for path_str in source_paths {
-        let p = PathBuf::from(path_str);
-        if p.is_dir() {
-            if let Ok(entries) = walk_dir(&p) {
-                all_files.extend(entries);
-            }
-        } else if p.is_file() {
-            all_files.push(p);
-        }
-    }
-    all_files
-}
-
-fn walk_dir(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    if dir.is_dir() {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_dir() {
-                files.extend(walk_dir(&path)?);
-            } else {
-                files.push(path);
-            }
-        }
-    }
-    Ok(files)
 }
 
 fn tasks_path(app: &AppHandle) -> PathBuf {
@@ -509,45 +490,36 @@ pub fn save_tasks(app: &AppHandle, tasks: &[BackupTask]) -> Result<(), String> {
     }
     let content = serde_json::to_string_pretty(tasks)
         .map_err(|e| format!("序列化任务列表失败: {}", e))?;
-    fs::write(p, content)
-        .map_err(|e| format!("写入任务列表文件失败: {}", e))?;
+    let pending = p.with_extension("json.tmp");
+    fs::write(&pending, content)
+        .and_then(|_| fs::rename(&pending, &p))
+        .map_err(|e| {
+            let _ = fs::remove_file(&pending);
+            format!("写入任务列表文件失败: {}", e)
+        })?;
     Ok(())
 }
 
 fn cleanup_old_backups(dir: &Path, prefix: &str, format: &str, retention_days: u32) -> std::io::Result<()> {
-    if !dir.is_dir() {
+    let Some(cutoff) = Local::now().naive_local().checked_sub_days(chrono::Days::new(retention_days.into())) else {
         return Ok(());
-    }
-    
-    let now = chrono::Local::now();
-    let retention_duration = chrono::Duration::days(retention_days as i64);
-    let cutoff_time = now - retention_duration;
-    
+    };
+    let start = format!("{}_", prefix);
+    let end = format!(".{}", format);
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let path = entry.path();
-        
-        if path.is_file() {
-            if let Some(filename) = path.file_name().and_then(|n| n.to_str()) {
-                if filename.starts_with(prefix) && filename.ends_with(format) {
-                    let without_prefix = &filename[prefix.len()..];
-                    if without_prefix.starts_with('_') {
-                        let without_prefix_under = &without_prefix[1..];
-                        let name_len = without_prefix_under.len();
-                        let format_len = format.len() + 1; // including the dot
-                        if name_len > format_len {
-                            let date_part = &without_prefix_under[..name_len - format_len];
-                            if let Ok(file_time) = chrono::NaiveDateTime::parse_from_str(date_part, "%Y-%m-%d_%H-%M-%S") {
-                                let local_file_time = chrono::Local.from_local_datetime(&file_time).single();
-                                if let Some(local_time) = local_file_time {
-                                    if local_time < cutoff_time {
-                                        let _ = fs::remove_file(path);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let filename = entry.file_name();
+        let Some(stamp) = filename.to_str()
+            .and_then(|s| s.strip_prefix(start.as_str()))
+            .and_then(|s| s.strip_suffix(end.as_str()))
+        else { continue };
+        let pattern = "%Y-%m-%d_%H-%M-%S";
+        if let Ok(time) = chrono::NaiveDateTime::parse_from_str(stamp, pattern) {
+            if time < cutoff && time.format(pattern).to_string() == stamp {
+                fs::remove_file(entry.path())?;
             }
         }
     }
@@ -630,10 +602,8 @@ pub async fn config_restore_local(app: AppHandle, archive_path: String) -> Resul
         Err(e) => return Err(format!("无法定位压缩工具 (7za.exe): {}", e)),
     };
     
-    let temp_dir = app_temp_dir().join(format!("restore_{}", Local::now().format("%Y%m%d%H%M%S")));
-    if !temp_dir.exists() {
-        let _ = fs::create_dir_all(&temp_dir);
-    }
+    let temp_dir = app_temp_dir().join(format!("restore_{}", Local::now().format("%Y%m%d%H%M%S%f")));
+    fs::create_dir(&temp_dir).map_err(|e| e.to_string())?;
     
     let mut cmd = Command::new(sidecar_path);
     cmd.args(&[
@@ -663,31 +633,36 @@ pub async fn config_restore_local(app: AppHandle, archive_path: String) -> Resul
     let settings_src = find_file_recursive(&temp_dir, "app-settings.json");
     let tasks_src = find_file_recursive(&temp_dir, "app-tasks.json");
     
-    let mut restored_settings = false;
-    let mut restored_tasks = false;
-    
-    if let Some(src) = settings_src {
-        if let Err(e) = fs::copy(&src, app_data.join("app-settings.json")) {
-            let _ = fs::remove_dir_all(&temp_dir);
-            return Err(format!("恢复 app-settings.json 失败: {}", e));
+    // Check both payloads before replacing either live file.
+    let result = (|| -> Result<(), String> {
+        if settings_src.is_none() && tasks_src.is_none() {
+            return Err("备份文件中未找到应用配置或任务列表".into());
         }
-        restored_settings = true;
-    }
-    
-    if let Some(src) = tasks_src {
-        if let Err(e) = fs::copy(&src, app_data.join("app-tasks.json")) {
-            let _ = fs::remove_dir_all(&temp_dir);
-            return Err(format!("恢复 app-tasks.json 失败: {}", e));
+        if let Some(src) = &settings_src {
+            let data = fs::read(src).map_err(|e| e.to_string())?;
+            serde_json::from_slice::<crate::settings::AppSettings>(&data)
+                .map_err(|e| format!("应用设置格式错误: {}", e))?;
         }
-        restored_tasks = true;
-    }
-    
+        let tasks = tasks_src.as_ref().map(|src| {
+            let data = fs::read(src).map_err(|e| e.to_string())?;
+            serde_json::from_slice::<Vec<BackupTask>>(&data)
+                .map_err(|e| format!("任务配置格式错误: {}", e))
+        }).transpose()?;
+        fs::create_dir_all(&app_data).map_err(|e| e.to_string())?;
+        if let Some(src) = &settings_src {
+            fs::copy(src, app_data.join("app-settings.json"))
+                .map_err(|e| format!("恢复应用设置失败: {}", e))?;
+        }
+        if let Some(tasks) = tasks {
+            crate::replace_tasks(&app, &app.state::<crate::AppState>(), tasks)?;
+        }
+        Ok(())
+    })();
     let _ = fs::remove_dir_all(&temp_dir);
-    
-    if !restored_settings && !restored_tasks {
-        return Err("备份文件中未找到配置文件 (app-settings.json 或 app-tasks.json)".to_string());
-    }
-    
+    result?;
+    let restored_settings = settings_src.is_some();
+    let restored_tasks = tasks_src.is_some();
+
     Ok(serde_json::json!({
         "success": true,
         "restoredSettings": restored_settings,
@@ -719,7 +694,7 @@ pub async fn config_list_webdav_backups(destination: Destination) -> Result<Vec<
 
     let res = req.send().await.map_err(|e| format!("无法连接至 WebDAV: {}", e))?;
     if !res.status().is_success() {
-        return Ok(Vec::new());
+        return Err(format!("读取 WebDAV 备份列表失败，状态码: {}", res.status()));
     }
 
     let body = res.text().await.map_err(|e| format!("读取 WebDAV 响应失败: {}", e))?;
@@ -754,7 +729,8 @@ pub async fn config_restore_webdav(app: AppHandle, destination: Destination, rem
         .map_err(|e| e.to_string())?;
 
     let base_url = webdav_url.trim_end_matches('/').to_string();
-    let file_url = format!("{}/config-backup/{}", base_url, remote_file_name);
+    let encoded = percent_encoding::utf8_percent_encode(&remote_file_name, percent_encoding::NON_ALPHANUMERIC);
+    let file_url = format!("{}/config-backup/{}", base_url, encoded);
 
     let mut req = client.get(&file_url);
     if !user.is_empty() {
@@ -768,11 +744,40 @@ pub async fn config_restore_webdav(app: AppHandle, destination: Destination, rem
 
     let bytes = res.bytes().await.map_err(|e| format!("读取备份文件数据失败: {}", e))?;
     
-    let temp_file_path = app_temp_dir().join(format!("temp_restore_{}", remote_file_name));
+    let temp_file_path = app_temp_dir().join(format!("temp_restore_{}.zip", Local::now().format("%Y%m%d%H%M%S%f")));
     fs::write(&temp_file_path, bytes).map_err(|e| format!("保存备份文件至本地失败: {}", e))?;
 
     let restore_result = config_restore_local(app, temp_file_path.to_string_lossy().to_string()).await;
     let _ = fs::remove_file(&temp_file_path);
 
     restore_result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retention_only_removes_expired_exact_matches() {
+        let dir = std::env::temp_dir().join(format!("newapp-test-{}-{}", std::process::id(), Local::now().format("%f")));
+        fs::create_dir(&dir).unwrap();
+        let expired = "资料_2000-01-01_00-00-00.zip";
+        let keep = [
+            "资料_2999-01-01_00-00-00.zip",
+            "资料_2000-01-01_00-00-00.7z",
+            "资料_2000-01-01_00-00-00Xzip",
+            "资料_2000-01-01_00-00-00中zip",
+            "资料_副本_2000-01-01_00-00-00.zip",
+        ];
+        for name in keep.iter().copied().chain(std::iter::once(expired)) {
+            fs::write(dir.join(name), b"test").unwrap();
+        }
+        cleanup_old_backups(&dir, "资料", "zip", 7).unwrap();
+        assert!(!dir.join(expired).exists());
+        for name in keep {
+            assert!(dir.join(name).exists());
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
 }

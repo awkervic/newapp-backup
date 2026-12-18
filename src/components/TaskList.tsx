@@ -5,7 +5,7 @@ const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
 
 function describeSchedule(schedule: string): string {
   const parts = schedule.trim().split(/\s+/);
-  if (parts.length < 5) return schedule;
+  if (parts.length !== 5 || parts[3] !== "*" || schedule.includes(",")) return schedule;
 
   const [min, hour, dom, _month, dow] = parts;
 
@@ -44,6 +44,7 @@ interface TaskListProps {
 const statusConfig = {
   idle: { label: "就绪", class: "text-gray-400" },
   running: { label: "备份中...", class: "text-blue-400" },
+  warning: { label: "部分文件可能未备份", class: "text-amber-400" },
   completed: { label: "已完成", class: "text-green-400" },
   error: { label: "失败", class: "text-red-400" },
 };
@@ -128,6 +129,8 @@ export function TaskList({ tasks, selectedTaskIds, onSelectTask, onStart, onDele
                       ? "bg-blue-400 animate-pulse"
                       : task.status === "completed"
                       ? "bg-green-400"
+                      : task.status === "warning"
+                      ? "bg-amber-400"
                       : task.status === "error"
                       ? "bg-red-400"
                       : "bg-gray-600"

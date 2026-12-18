@@ -33,6 +33,7 @@ impl Scheduler {
             tokio::time::sleep(Duration::from_secs(seconds_to_wait as u64)).await;
 
             let mut ticker = interval(Duration::from_secs(60));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
                 let current_time = Local::now();
@@ -78,14 +79,15 @@ impl Scheduler {
         }
     }
 
-    pub fn cancel_task(&self, task_id: &str) {
-        let mut active_jobs = self.jobs.lock().unwrap();
-        active_jobs.remove(task_id);
-    }
-
-    pub fn cancel_all(&self) {
-        let mut active_jobs = self.jobs.lock().unwrap();
-        active_jobs.clear();
+    pub fn replace_all(&self, tasks: &[BackupTask]) {
+        let jobs = tasks.iter().filter_map(|task| {
+            Some((task.id.clone(), ScheduledJob {
+                task_id: task.id.clone(),
+                cron_expression: task.schedule.clone()?,
+                task: task.clone(),
+            }))
+        }).collect();
+        *self.jobs.lock().unwrap() = jobs;
     }
 
     pub fn get_jobs(&self) -> Vec<serde_json::Value> {

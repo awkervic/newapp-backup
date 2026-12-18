@@ -7,7 +7,10 @@
     "build": "tauri build",
     "dev:renderer": "vite",
     "build:renderer": "tsc -p tsconfig.json && vite build",
-    "lint": "eslint src/"
+    "doctor": "node .agent/scripts/doctor.cjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "npm run typecheck",
+    "test": "node --experimental-strip-types --test tests/tasks.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.0"

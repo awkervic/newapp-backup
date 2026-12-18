@@ -15,6 +15,8 @@ export interface BackupTaskConfig {
     password?: string;
   };
   schedule?: string;
+  retentionDays?: number;
+  lastBackup?: string;
 }
 
 export interface BackupResult {
@@ -42,7 +44,7 @@ export interface BackupApi {
     start: (config: BackupTaskConfig) => Promise<BackupResult>;
     runAll: () => Promise<BackupResult>;
     listTasks: () => Promise<BackupTaskConfig[]>;
-    saveTasks: (tasks: any[]) => Promise<void>;
+    saveTasks: (tasks: BackupTaskConfig[]) => Promise<void>;
     getTaskStats: (paths: string[]) => Promise<{ total_size: number; file_count: number }>;
   };
   config: {

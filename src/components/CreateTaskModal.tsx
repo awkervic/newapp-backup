@@ -1,3 +1,4 @@
+import { schedulePreset as detectPreset, validSchedule } from "../taskConfig";
 import { useState, useMemo, useEffect } from "react";
 import type { Task } from "../App";
 
@@ -83,23 +84,12 @@ export function CreateTaskModal({ task, initialSourcePaths, onClose, onSave }: P
     if (!existingCron) return;
     setScheduleCron(existingCron);
     const parts = existingCron.trim().split(/\s+/);
-    if (parts.length >= 2) {
-      setScheduleMinute(Number(parts[0]) || 0);
-      setScheduleHour(Number(parts[1]) || 0);
-    }
-    if (parts.length >= 5) {
-      const dow = parts[4];
-      if (dow !== "*" && parts[2] === "*") {
-        setSchedulePreset("weekly");
-        setScheduleDay(Number(dow) || 1);
-      } else if (parts[1] !== "*" && parts[2] === "*" && parts[3] === "*" && dow === "*") {
-        setSchedulePreset("daily");
-      } else if (parts[1] === "*" && parts[2] === "*" && parts[3] === "*" && dow === "*") {
-        setSchedulePreset("hourly");
-      } else {
-        setSchedulePreset("custom");
-      }
-    }
+    const preset = detectPreset(existingCron);
+    setSchedulePreset(preset);
+    if (preset === "custom") return;
+    setScheduleMinute(Number(parts[0]));
+    if (preset !== "hourly") setScheduleHour(Number(parts[1]));
+    if (preset === "weekly") setScheduleDay(Number(parts[4]));
   }, [existingCron]);
 
   const computedCron = useMemo(() => {
@@ -135,6 +125,14 @@ export function CreateTaskModal({ task, initialSourcePaths, onClose, onSave }: P
     e.preventDefault();
     if (!name || sourcePaths.length === 0 || (destType === "local" && !destPath)) return;
 
+    if (!name.trim() || /[\\/:*?"<>|]/.test(name)) {
+      window.alert("请填写有效的 Windows 文件名作为任务名称。");
+      return;
+    }
+    if (computedCron !== undefined && !validSchedule(computedCron)) {
+      window.alert("请按分、时、日、月、周填写五项。支持 *、整数和逗号列表，周日为 0。");
+      return;
+    }
     onSave({
       name,
       sourcePaths,
@@ -350,7 +348,7 @@ export function CreateTaskModal({ task, initialSourcePaths, onClose, onSave }: P
                       className="w-full px-3 py-2 rounded-lg bg-gray-800 border border-gray-700 text-gray-100 placeholder-gray-500 focus:outline-none focus:border-blue-500 text-sm font-mono"
                     />
                     <p className="text-xs text-gray-500 mt-1">
-                      格式: 分 时 日 月 周 — 0 9 * * 1 表示每周一上午9点
+                      分 时 日 月 周，支持 *、整数和逗号列表。周日为 0，所有条件同时满足时执行。
                     </p>
                   </div>
                 )}

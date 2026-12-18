@@ -85,14 +85,14 @@ export function SettingsPanel({
       }
       
       if (configBackupTask.schedule) {
-        const parts = configBackupTask.schedule.split(" ");
+        const parts = configBackupTask.schedule.trim().split(/\s+/);
         if (parts.length >= 5) {
           const hour = parseInt(parts[1]) || 0;
           setBackupHour(hour);
           
           if (parts[4] !== "*") {
             setBackupFrequency("weekly");
-            setBackupDayOfWeek(parseInt(parts[4]) || 1);
+            setBackupDayOfWeek(Number(parts[4]));
           } else {
             setBackupFrequency("daily");
           }
@@ -562,6 +562,7 @@ export function SettingsPanel({
                     {/* 状态与触发操作 */}
                     <div className="pt-2 border-t border-gray-800/60 flex items-center justify-between">
                       <div className="min-w-0">
+                        {configBackupTask?.status === "warning" && <p className="text-xs text-amber-400">部分配置文件可能未备份</p>}
                         {configBackupTask?.lastBackup ? (
                           <p className="text-[11px] text-gray-500 truncate">上次备份：{configBackupTask.lastBackup}</p>
                         ) : (

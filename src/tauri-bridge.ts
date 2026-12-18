@@ -28,31 +28,25 @@ const tauriApi = {
   app: {
     minimizeToTray: () => invoke("app_minimize_to_tray"),
     onBackupProgress: (callback: (progress: any) => void) => {
-      let unlistenFn: (() => void) | undefined;
-      listen("backup:progress", (event) => {
-        callback(event.payload);
-      }).then((fn) => {
-        unlistenFn = fn;
+      let active = true;
+      const subscription = listen("backup:progress", (event) => {
+        if (active) callback(event.payload);
       });
       return () => {
-        if (unlistenFn) {
-          unlistenFn();
-        }
+        active = false;
+        void subscription.then(unlisten => unlisten());
       };
     },
     onFileDrop: (callback: (paths: string[]) => void) => {
-      let unlistenFn: (() => void) | undefined;
-      listen<any>("tauri://drag-drop", (event) => {
-        if (event.payload && Array.isArray(event.payload.paths)) {
+      let active = true;
+      const subscription = listen<any>("tauri://drag-drop", (event) => {
+        if (active && event.payload && Array.isArray(event.payload.paths)) {
           callback(event.payload.paths);
         }
-      }).then((fn) => {
-        unlistenFn = fn;
       });
       return () => {
-        if (unlistenFn) {
-          unlistenFn();
-        }
+        active = false;
+        void subscription.then(unlisten => unlisten());
       };
     },
   },

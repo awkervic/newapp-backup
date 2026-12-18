@@ -17,15 +17,7 @@ pub struct AppState {
 }
 
 #[tauri::command]
-async fn backup_start(config: BackupTask, app: AppHandle, state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
-    // Save to task list
-    {
-        let mut tasks = state.tasks.lock().unwrap();
-        tasks.insert(config.id.clone(), config.clone());
-    }
-    // Update scheduler
-    state.scheduler.schedule_task(config.clone());
-    
+async fn backup_start(config: BackupTask, app: AppHandle) -> Result<serde_json::Value, String> {
     // Execute backup asynchronously in a separate task
     let app_clone = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -60,24 +52,14 @@ fn backup_list_tasks(state: tauri::State<'_, AppState>) -> Vec<BackupTask> {
 
 #[tauri::command]
 async fn backup_save_tasks(tasks: Vec<BackupTask>, app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    // 1. Save to JSON file
-    backup::save_tasks(&app, &tasks)?;
-    
-    // 2. Update memory state tasks
-    {
-        let mut state_tasks = state.tasks.lock().unwrap();
-        state_tasks.clear();
-        for task in &tasks {
-            state_tasks.insert(task.id.clone(), task.clone());
-        }
-    }
+    replace_tasks(&app, &state, tasks)
+}
 
-    // 3. Update scheduler
-    state.scheduler.cancel_all();
-    for task in &tasks {
-        state.scheduler.schedule_task(task.clone());
-    }
-
+fn replace_tasks(app: &AppHandle, state: &AppState, tasks: Vec<BackupTask>) -> Result<(), String> {
+    let mut current = state.tasks.lock().map_err(|_| "任务列表不可用".to_string())?;
+    backup::save_tasks(app, &tasks)?;
+    state.scheduler.replace_all(&tasks);
+    *current = tasks.into_iter().map(|task| (task.id.clone(), task)).collect();
     Ok(())
 }
 
@@ -130,37 +112,44 @@ struct TaskStats {
 }
 
 #[tauri::command]
-fn get_task_stats(paths: Vec<String>) -> Result<TaskStats, String> {
-    let mut total_size = 0;
-    let mut file_count = 0;
+async fn get_task_stats(paths: Vec<String>) -> Result<TaskStats, String> {
+    tokio::task::spawn_blocking(move || scan_sources(&paths))
+        .await
+        .map_err(|e| e.to_string())
+}
 
-    fn calculate_stats(path: &std::path::Path, total_size: &mut u64, file_count: &mut u64) -> std::io::Result<()> {
-        if path.is_file() {
-            if let Ok(metadata) = path.metadata() {
-                *total_size += metadata.len();
-                *file_count += 1;
-            }
-        } else if path.is_dir() {
-            for entry in std::fs::read_dir(path)? {
-                let entry = entry?;
-                let path = entry.path();
-                calculate_stats(&path, total_size, file_count)?;
+fn scan_sources(paths: &[String]) -> TaskStats {
+    let mut stats = TaskStats { total_size: 0, file_count: 0 };
+    let mut dirs = Vec::new();
+    let mut inspect = |path: std::path::PathBuf, dirs: &mut Vec<std::path::PathBuf>| {
+        let Ok(meta) = path.symlink_metadata() else { return };
+        // Skip directory junctions and symlinks to avoid traversal cycles.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            if meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return;
             }
         }
-        Ok(())
+        if meta.is_file() {
+            stats.file_count += 1;
+            stats.total_size += meta.len();
+        } else if meta.is_dir() {
+            dirs.push(path);
+        }
+    };
+    for path in paths {
+        inspect(std::path::PathBuf::from(path), &mut dirs);
     }
-
-    for path_str in paths {
-        let path = std::path::Path::new(&path_str);
-        if path.exists() {
-            let _ = calculate_stats(path, &mut total_size, &mut file_count);
+    while let Some(dir) = dirs.pop() {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                inspect(entry.path(), &mut dirs);
+            }
         }
     }
-
-    Ok(TaskStats {
-        total_size,
-        file_count,
-    })
+    stats
 }
 
 fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {

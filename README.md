@@ -1,90 +1,77 @@
-# 🛡️ NewApp Backup
+# NewApp Backup
 
-[![Tauri](https://img.shields.io/badge/Framework-Tauri%20v2-blue?style=for-the-badge&logo=tauri)](https://tauri.app/)
-[![Rust](https://img.shields.io/badge/Language-Rust-red?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
-[![React](https://img.shields.io/badge/Frontend-React%2019-darkblue?style=for-the-badge&logo=react)](https://react.dev/)
-[![Tailwind](https://img.shields.io/badge/Styling-Tailwind%20v4-teal?style=for-the-badge&logo=tailwindcss)](https://tailwindcss.com/)
-[![Built with AI](https://img.shields.io/badge/Built%20with-Antigravity%20AI-blueviolet?style=for-the-badge)](https://deepmind.google/)
+Windows 桌面备份工具。把多个文件和文件夹打成一个 ZIP 或 7z 压缩包，保存到本地磁盘、移动硬盘或 WebDAV 服务器。可以手动运行，也可以让应用驻留托盘，按计划执行。
 
-一个极致轻量、现代、安全的 Windows 备份专家。支持 **WebDAV 云端同步**、**7z/ZIP 高比例压缩** 与 **AES-256 军事级加密**。
+[下载安装包](https://github.com/awkervic/newapp-backup/releases) · [更新日志](CHANGELOG.md) · [报告问题](https://github.com/awkervic/newapp-backup/issues)
 
-> 💡 **重构奇迹：** 本项目最初基于 **Electron** 架构开发，打包体积高达 **97MB**，解压占用近 **300MB** 磁盘。
-> 在 **Google DeepMind Antigravity AI** 的硬核重构下，项目全面迁往 **Tauri v2 + Rust** 架构，最终将安装包极限压缩至 **3.0MB**，内存占用降低 **80%**！
+本文介绍 master 分支。已发布安装包的功能以对应版本说明为准。
 
----
+## 完成第一次备份
 
-## ✨ 核心特性
+1. 在 Releases 中选择 Windows 安装包，安装并打开应用。
+2. 点击 **新建任务**，或把文件、文件夹拖入主窗口。给任务取一个容易辨认的名称，例如「设计稿」。
+3. 添加所有来源，选择保存位置。首次试用可选一个位于来源目录之外的本地文件夹。
+4. 选择 ZIP 或 7z，调整压缩级别。需要加密时设置压缩密码，并单独保管密码。
+5. 保存任务，点击 **备份**。完成后打开目标目录，把压缩包中的一个文件解压到临时目录，核对内容。
 
-- 📦 **双格式压缩支持：** 提供行业标准 `ZIP` 与极致压缩比的 `7z` 备份格式。
-- 🔑 **军事级安全加密：** 支持 `AES-256` 算法，可一键为您的备份文件加锁，支持对 7z 文件名进行彻底混淆加密。
-- ⏰ **智能定时任务：** 基于 Rust 异步高精度时钟，支持每小时、每天、每周及自定义 Cron 表达式自动备份。
-- 🎨 **极简现代视觉：** 搭载 Tailwind CSS v4 打造的暗黑科技风 UI，支持平滑流畅的微动效，赏心悦目。
-- 📥 **系统托盘运行：** 支持最小化至 Windows 系统托盘静默运行，双击还原，右键一键备份所有任务。
+如果看到「部分文件可能未备份」，请检查正在使用的文件和读取权限，关闭占用文件的程序后重试。检查新包之前，保留上一次可用的备份。
 
-### 🚀 最新升级（v0.1.3+ 新增高级监控与策略）
-- ☁️ **WebDAV 流式上传与重试监控：**
-  - **进度条分阶段监测**：压缩阶段精准占比 50%（非 WebDAV 任务自适应为 100%），上传阶段精准占比 50%（50%~100%）。
-  - **上传速率实时显示**：实时计算并渲染瞬时上传速度（例如 `2.34 MB/s`、`520 KB/s`）。
-  - **超大备份超时保护**：内置 1 小时大文件传输保护与 30 秒连接超时，保障 1G 以上大体积备份在网络波动中不会被异常掐断。
-  - **异常自动重试与提示**：上传网络中断时，每 5 秒自动重试一次，最大重试 3 次，且在界面中同步输出提示文字（如 `上传出错，5秒后进行第 X/3 次重试...`）。
-  - **零残留文件清理**：无论上传成功还是最终重试失败，都会在任务退出前物理销毁本地临时压缩文件，防止磁盘空间泄漏。
-- 🧹 **本地历史备份自动清理策略 (Local Retention Policy)：**
-  - 支持在新建/编辑备份任务时开启“自动清理历史备份”开关，可选择自定义保留天数。
-  - 开启时仅保留在期备份，关闭时默认永久保存。
-  - 备份成功后，后端自动解析文件夹下历史压缩包文件名中的日期戳，智能移除过期的旧文件。
-- 📂 **配置文件一键恢复备份 (Config Restore Panel)：**
-  - 独立控制面板集成在“设置 - 应用配置备份”模块中。
-  - **本地恢复**：可选择本地的 `.zip`/`.7z` 配置备份包，一键还原 `app-settings.json` 及 `app-tasks.json` 并自动重载刷新应用。
-  - **云端 WebDAV 恢复**：自动发起 `PROPFIND` 命令拉取云端历史配置备份目录，支持在下拉框中直接选择指定的云端备份包进行一键下载、提取与还原。
-- 🤫 **托盘静默开机自启 (Silent Autostart)：**
-  - 与 Windows 注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 启动项原生绑定。
-  - 采用 `--minimized` 命令行参数。开机自动运行后会静默启动在系统托盘后台，不弹出任何窗口打扰用户，打造真正的金牌托盘工具体验。
+## 选择备份位置
 
----
+| 位置 | 设置方式 | 历史版本 |
+| --- | --- | --- |
+| 本地磁盘或移动硬盘 | 选择目标文件夹，执行前确认驱动器已连接 | 可按保留天数清理 |
+| WebDAV | 填写可写的目录地址、用户名和密码，或使用设置中的预设 | 由用户或服务器管理 |
 
-## ⚡ 架构大洗牌：Electron vs Tauri v2
+本地文件名示例为 `设计稿_2026-05-01_09-30-00.zip`。启用保留天数后，下一次成功备份会删除同目录内匹配任务名、时间戳和压缩格式的过期文件。关闭清理或压缩产生警告时会保留旧文件。
 
-| 维度 | 旧架构 (Electron) | 新架构 (Tauri v2 + Rust) | 优化对比 |
-| :--- | :--- | :--- | :--- |
-| **打包体积 (.exe)** | **~97.0 MB** | **~3.0 MB** | 🟢 **瘦身 97%** |
-| **内存占用 (RAM)** | ~120 - 150 MB | **~25 - 45 MB** | 🟢 **降低 80%** |
-| **磁盘空间占用** | ~280 MB | **~30 MB** | 🟢 **节省 89%** |
-| **后端语言** | Node.js (TypeScript) | **Rust** | 🟢 **更安全、更高性能** |
-| **压缩执行方式** | 外部二进制大包复制 | **Tauri 资源内置 & 隐蔽运行** | 🟢 **完全隐藏 CMD 弹窗闪烁** |
+**为同一目录中的任务使用不同名称。** 名称中的空白会转成下划线，因此 `项目 A` 与 `项目_A` 会匹配同一批备份。建议将它们保存到不同目录。
 
----
+WebDAV 上传最多尝试三次，间隔五秒。若上传失败，先检查目标目录的写入权限、剩余空间和服务器对单个文件大小的限制。
 
-## 🛠️ 编译与开发准备
+## 设置定时任务
 
-由于新架构采用了 native 机器码编译，在编译本项目前，您的电脑上需要具备 Rust 开发环境：
+应用运行时才会触发计划。需要长期自动备份时，可开启随系统启动，并让应用驻留托盘。
 
-### 1. 安装 Rust 环境
-1. 访问并下载 Rust 官方管理工具：**[rustup.rs](https://rustup.rs/)**
-2. 运行 `rustup-init.exe`，选择 `1` (默认安装) 回车。
-3. 确保安装了 **Windows 10 / 11 SDK** 组件（可通过 *Visual Studio Installer* 快速补充勾选）。
+常用计划可直接选择每小时、每天或每周。自定义计划按本地时间匹配，五个字段依次为分、时、日、月、周，所有条件同时满足时执行。
 
-### 2. 安装前端依赖
-```bash
-npm install
-```
+| 表达式 | 执行时间 |
+| --- | --- |
+| `15 * * * *` | 每小时第 15 分钟 |
+| `0 9 * * 1,3,5` | 每周一、三、五 09:00 |
+| `30 22 * * 0` | 每周日 22:30 |
+| `0 8 1 * *` | 每月 1 日 08:00 |
 
-### 3. 启动开发调试
-```bash
+支持星号、整数和逗号列表。周日用 0 表示。暂不支持范围、步长或秒字段。
+
+## 恢复文件与应用配置
+
+**恢复个人文件**时，用支持相应格式和加密方式的解压工具打开 ZIP 或 7z。先解压到空目录，确认文件完整后再替换原件。
+
+**迁移任务和设置**时，在设置中启用「系统配置备份」，选择本地目录或 WebDAV。远端配置包保存在 `config-backup` 子目录。迁移前先备份当前配置，再点击「恢复配置」并选择可信的备份包。恢复会覆盖包内包含的配置，刷新后请核对来源路径、盘符和计划。
+
+> [!WARNING]
+> `app-tasks.json` 和 `app-settings.json` 可能包含明文 WebDAV 凭据和压缩密码。内置配置备份使用未加密的 ZIP。普通任务的压缩密码不会保护这两个文件。请限制配置包的访问权限，勿将它们上传到公开仓库或附在问题报告中。
+
+## 从源码运行
+
+前端使用 React、TypeScript、Vite 和 Tailwind CSS，桌面端使用 Tauri 2 和 Rust。Windows 开发环境需要 Node.js 22.18+、npm、Rust MSVC 工具链、Visual Studio C++ 生成工具、Windows SDK 和 WebView2。
+
+在 Windows 开发者终端执行以下命令。
+
+```powershell
+git clone https://github.com/awkervic/newapp-backup.git
+cd newapp-backup
+npm ci
+npm run doctor
 npm run dev
 ```
 
-### 4. 一键编译 Sub-10MB 安装包！
-```bash
-npm run build
-```
-编译生成的超轻量级 Windows 安装包 (`.msi`、`.exe`) 和可执行文件将生成在：
-`src-tauri/target/release/bundle/` 目录下。
+| 命令 | 用途 |
+| --- | --- |
+| `npm test` | 检查任务配置与计划表达式 |
+| `npm run build:renderer` | TypeScript 检查与前端生产构建 |
+| `cargo test --locked --manifest-path src-tauri/Cargo.toml` | 运行 Rust 测试 |
+| `npm run build` | 构建桌面应用，安装包输出至 `src-tauri/target/release/bundle/` |
 
----
-
-## 🤖 AI 重构背后的故事
-本项目是由开发者与 **Google DeepMind 开发的 AI 编程助手 Antigravity** 深度结对编程重构而成。
-面对 Electron 臃肿的 Chromium 浏览器和 Node.js 运行时内核，AI 提出了极具前瞻性的 **"Tauri v2 零动效 UI 桥接"** 重构方案：
-- 完美保留了原有的 React UI 前端组件，无需改写任何一行前端界面逻辑。
-- 在前端架设 `tauri-bridge.ts` 垫片，将 Electron IPC 管道完美映射到 Tauri 核心 Command 和 Event API。
-- 用 Rust 重写了整个底层，引入高精度异步定时器和 WebDAV 流式传输，从而创造了 10MB 的重构奇迹。
+开发前可查阅 [项目导航](.agent/README.md)、[任务数据流](.agent/LOGIC_BASE.md) 和 [桌面回归清单](.agent/CHECKS.md)。
