@@ -9,6 +9,6 @@
 
 ## 上传与恢复
 
-WebDAV 压缩占前 50%，上传进度按读取量估算，成功以 HTTP 响应为准。上传最多尝试 3 次，间隔 5 秒。认证失败先检查预设和目录权限，中文文件名异常时检查 URL 编码。
+destination.uploadMode 缺省为 smart。[流式路径](../src-tauri/src/backup/webdav.rs) 使用 7za 标准输出并等待压缩成功才结束请求体。memory 禁止落盘。smart 对 7z、无压缩 ZIP 或 HTTP 400、411、501 返回文件路径分支。compatible 始终先压缩再上传，压缩占前 50%。认证失败先检查预设和目录权限，中文文件名异常时检查 URL 编码。
 
 配置恢复从本地压缩包或 WebDAV 下载开始。config_restore_local 解压、查找并校验 JSON，更新任务后由前端刷新。若界面与计划不符，对比 backup_list_tasks 和 scheduler_get_jobs 的任务 ID。不要输出完整任务对象。

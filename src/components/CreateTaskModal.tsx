@@ -1,3 +1,5 @@
+import { UploadModeSelect } from "./UploadModeSelect";
+import type { UploadMode } from "../global";
 import { schedulePreset as detectPreset, validSchedule } from "../taskConfig";
 import { useState, useMemo, useEffect } from "react";
 import type { Task } from "../App";
@@ -33,6 +35,7 @@ export function CreateTaskModal({ task, initialSourcePaths, onClose, onSave }: P
   const [sourcePaths, setSourcePaths] = useState<string[]>(
     task?.sourcePaths ?? initialSourcePaths ?? []
   );
+  const [uploadMode, setUploadMode] = useState<UploadMode>(task?.destination.uploadMode ?? "smart");
   const [destType, setDestType] = useState<"local" | "webdav">(task?.destination.type ?? "local");
   const [destPath, setDestPath] = useState(
     task?.destination.type === "local" ? task.destination.path : ""
@@ -123,6 +126,10 @@ export function CreateTaskModal({ task, initialSourcePaths, onClose, onSave }: P
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (destType === "webdav" && (format === "7z" || compressionLevel === 0) && uploadMode === "memory") {
+      window.alert("纯内存模式需要 ZIP 和快速、标准或极限压缩。");
+      return;
+    }
     if (!name || sourcePaths.length === 0 || (destType === "local" && !destPath)) return;
 
     if (!name.trim() || /[\\/:*?"<>|]/.test(name)) {
@@ -138,7 +145,7 @@ export function CreateTaskModal({ task, initialSourcePaths, onClose, onSave }: P
       sourcePaths,
       destination:
         destType === "webdav"
-          ? { type: "webdav", path: "/", webdavUrl, webdavUser, webdavPassword }
+          ? { type: "webdav", path: "/", uploadMode, webdavUrl, webdavUser, webdavPassword }
           : { type: "local", path: destPath },
       options: { format, compressionLevel, password: password || undefined },
       schedule: computedCron,
@@ -204,6 +211,7 @@ export function CreateTaskModal({ task, initialSourcePaths, onClose, onSave }: P
               </div>
             ) : (
               <div className="space-y-2">
+                <UploadModeSelect compressionLevel={compressionLevel} format={format} value={uploadMode} onChange={setUploadMode} />
                 {webdavPresets.length > 0 && (
                   <select
                     value={selectedPreset}

@@ -208,17 +208,18 @@ export function TaskList({ tasks, selectedTaskIds, onSelectTask, onStart, onDele
                   <span className="text-blue-400/80 truncate max-w-[70%]">
                     {task.progress.currentFile}
                   </span>
-                  <span className="text-gray-500 tabular-nums">{task.progress.percent}%</span>
+                  {task.progress.percent > 0 && <span className="text-gray-500 tabular-nums">{task.progress.percent}%</span>}
                 </div>
                 <div className="w-full h-1.5 rounded-full bg-gray-800 overflow-hidden">
                   <div
                     className="h-full rounded-full bg-blue-500 transition-all duration-300 ease-out"
-                    style={{ width: `${task.progress.percent}%` }}
+                    style={{ width: task.progress.percent ? `${task.progress.percent}%` : "100%", opacity: task.progress.percent ? 1 : 0.25 }}
                   />
                 </div>
               </div>
             )}
 
+            {task.status === "error" && task.progress && <p role="alert" className="mt-2 text-xs text-red-400">{task.progress.currentFile}</p>}
             {task.lastBackup && task.status !== "running" && (
               <div className="mt-2 text-xs text-gray-600" onClick={(e) => e.stopPropagation()}>
                 上次备份: {task.lastBackup}

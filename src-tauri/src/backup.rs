@@ -1,3 +1,4 @@
+mod webdav;
 use serde::{Serialize, Deserialize};
 use std::path::{Path, PathBuf};
 use std::fs;
@@ -19,6 +20,8 @@ pub struct Destination {
     pub webdav_url: Option<String>,
     pub webdav_user: Option<String>,
     pub webdav_password: Option<String>,
+    #[serde(default)]
+    pub upload_mode: webdav::Mode,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -75,11 +78,6 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
         ];
     }
     let task_id = task.id.clone();
-    let now = Local::now();
-    let date_str = now.format("%Y-%m-%d_%H-%M-%S").to_string();
-    let clean_name = task.name.replace(|c: char| c.is_whitespace(), "_");
-    let backup_file_name = format!("{}_{}.{}", clean_name, date_str, task.options.format);
-
     let emit_progress = {
         let app = app.clone();
         let task_id = task_id.clone();
@@ -95,6 +93,28 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
         }
     };
 
+    let sidecar_path = match app.path().resolve("resources/7za.exe", tauri::path::BaseDirectory::Resource) {
+        Ok(p) => p,
+        Err(e) => {
+            let err_msg = format!("无法定位压缩工具 (7za.exe): {}", e);
+            emit_progress(0, "备份失败", "error", Some(err_msg.clone()));
+            return Err(err_msg);
+        }
+    };
+
+    run_backup(task, sidecar_path, emit_progress).await
+}
+
+async fn run_backup(
+    task: BackupTask,
+    sidecar_path: PathBuf,
+    emit_progress: impl Fn(u32, &str, &str, Option<String>) + Clone + Send + Sync + 'static,
+) -> Result<(), String> {
+    let now = Local::now();
+    let date_str = now.format("%Y-%m-%d_%H-%M-%S").to_string();
+    let clean_name = task.name.replace(|c: char| c.is_whitespace(), "_");
+    let backup_file_name = format!("{}_{}.{}", clean_name, date_str, task.options.format);
+
     emit_progress(0, "正在准备备份...", "running", None);
 
     if !matches!(task.destination.r#type.as_str(), "local" | "webdav")
@@ -109,47 +129,19 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
         return Err(msg);
     }
     let is_local = task.destination.r#type == "local";
-    let archive_dir = if is_local {
-        PathBuf::from(&task.destination.path)
-    } else {
-        app_temp_dir()
-    };
-
-    if !archive_dir.exists() {
-        let _ = fs::create_dir_all(&archive_dir);
-    }
-
-    let archive_path = archive_dir.join(&backup_file_name);
-    let archive_path_str = archive_path.to_string_lossy().to_string();
-
     // 1. Spawning 7za compression process
-    let sidecar_path = match app.path().resolve("resources/7za.exe", tauri::path::BaseDirectory::Resource) {
-        Ok(p) => p,
-        Err(e) => {
-            let err_msg = format!("无法定位压缩工具 (7za.exe): {}", e);
-            emit_progress(0, "备份失败", "error", Some(err_msg.clone()));
-            return Err(err_msg);
-        }
-    };
-
     if !sidecar_path.exists() {
         let err_msg = "7zip binary (7za.exe) not found in resources folder.".to_string();
         emit_progress(0, "备份失败", "error", Some(err_msg.clone()));
         return Err(err_msg);
     }
 
-    // Count off the async runtime without retaining every file path.
-    let sources = task.source_paths.clone();
-    let total_files = tokio::task::spawn_blocking(move || crate::scan_sources(&sources).file_count)
-        .await
-        .unwrap_or(0);
-
     // Build 7za arguments
     let is_zip = task.options.format == "zip";
     let mut args = vec![
         "a".to_string(),
         if is_zip { "-tzip".to_string() } else { "-t7z".to_string() },
-        archive_path_str,
+
     ];
 
     // Compression level
@@ -170,13 +162,68 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
         args.push(format!("-p{}", pwd));
     }
 
+    args.push("--".into());
     // Source files
     for src in &task.source_paths {
         args.push(src.clone());
     }
 
+    if !is_local {
+        let mode = task.destination.upload_mode;
+        let result = webdav::try_stream(&task, &sidecar_path, &args, &backup_file_name, |msg| {
+            emit_progress(0, msg, "running", None);
+        }).await;
+        match result {
+            Ok(Some(warning)) => {
+                if warning {
+                    emit_progress(100, "部分文件可能未备份", "warning", None);
+                } else {
+                    emit_progress(100, "内存上传完成", "completed", None);
+                }
+                return Ok(());
+            }
+            Ok(None) if mode != webdav::Mode::Memory => {
+                emit_progress(0, "兼容模式：正在生成临时压缩包", "running", None);
+            }
+            other => {
+                let msg = other.err().unwrap_or_else(|| "纯内存模式无法使用临时文件".into());
+                emit_progress(0, &msg, "error", Some(msg.clone()));
+                return Err(msg);
+            }
+        }
+    }
+
+    let archive_dir = if is_local {
+        PathBuf::from(&task.destination.path)
+    } else {
+        std::env::temp_dir().join(format!("newapp-{}-{}", std::process::id(), Local::now().format("%s%f")))
+    };
+
+    let _cleanup = if is_local { None } else {
+        if let Err(err) = fs::create_dir(&archive_dir) {
+            let msg = format!("无法创建临时目录: {}", err);
+            emit_progress(0, "备份失败", "error", Some(msg.clone()));
+            return Err(msg);
+        }
+        Some(webdav::TempArchive(archive_dir.join(&backup_file_name)))
+    };
+    if !archive_dir.exists() {
+        let _ = fs::create_dir_all(&archive_dir);
+    }
+
+    let archive_path = archive_dir.join(&backup_file_name);
+    let archive_path_str = archive_path.to_string_lossy().to_string();
+
+    // Count off the async runtime without retaining every file path.
+    let sources = task.source_paths.clone();
+    let total_files = tokio::task::spawn_blocking(move || crate::scan_sources(&sources).file_count)
+        .await
+        .unwrap_or(0);
+
+    args.insert(2, archive_path_str);
     let mut cmd = Command::new(sidecar_path);
     cmd.args(args);
+    cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::null()); // Discard stderr to prevent blocking/hanging due to pipe buffer limits!
 
@@ -249,7 +296,7 @@ pub async fn execute_backup(app: AppHandle, task: BackupTask) -> Result<(), Stri
     } else {
         emit_progress(50, "压缩完成，开始上传...", "running", None);
         let is_config_backup = task.id == "__app_config_backup__";
-        if let Err(e) = upload_to_webdav(app.clone(), task_id.clone(), &archive_path, &backup_file_name, &task.destination, is_config_backup).await {
+        if let Err(e) = upload_to_webdav(emit_progress.clone(), &archive_path, &backup_file_name, &task.destination, is_config_backup).await {
             let err_msg = format!("上传至 WebDAV 失败: {}", e);
             emit_progress(0, "备份失败", "error", Some(err_msg.clone()));
             return Err(err_msg);
@@ -276,50 +323,22 @@ fn format_speed(bytes_per_sec: f64) -> String {
 }
 
 async fn upload_to_webdav(
-    app: AppHandle,
-    task_id: String,
+    report: impl Fn(u32, &str, &str, Option<String>) + Clone + Send + Sync + 'static,
     local_path: &Path,
     remote_file_name: &str,
     destination: &Destination,
     is_config_backup: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let webdav_url = destination.webdav_url.as_ref().ok_or("Missing WebDAV URL")?;
+    let (client, upload_url) = webdav::prepare(destination, remote_file_name, is_config_backup).await?;
     let user = destination.webdav_user.as_deref().unwrap_or("");
     let password = destination.webdav_password.as_deref().unwrap_or("");
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3600))
-        .connect_timeout(std::time::Duration::from_secs(30))
-        .build()?;
-
-    let mut base_url = webdav_url.trim_end_matches('/').to_string();
-
-    if is_config_backup {
-        let folder_url = format!("{}/config-backup", base_url);
-        let mut mkcol_req = client.request(reqwest::Method::from_bytes(b"MKCOL")?, &folder_url);
-        if !user.is_empty() {
-            mkcol_req = mkcol_req.basic_auth(user, Some(password));
-        }
-        let _ = mkcol_req.send().await;
-        base_url = folder_url;
-    } else {
-        let mut mkcol_req = client.request(reqwest::Method::from_bytes(b"MKCOL")?, &base_url);
-        if !user.is_empty() {
-            mkcol_req = mkcol_req.basic_auth(user, Some(password));
-        }
-        let _ = mkcol_req.send().await;
-    }
-
-    let encoded_name = percent_encoding::utf8_percent_encode(remote_file_name, percent_encoding::NON_ALPHANUMERIC).to_string();
-    let upload_url = format!("{}/{}", base_url, encoded_name);
 
     let uploaded = Arc::new(AtomicU64::new(0));
     let upload_finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     let uploaded_clone = uploaded.clone();
     let upload_finished_clone = upload_finished.clone();
-    let app_clone = app.clone();
-    let task_id_clone = task_id.clone();
+    let progress = report.clone();
     let remote_file_name_str = remote_file_name.to_string();
 
     let metadata = tokio::fs::metadata(local_path).await?;
@@ -356,14 +375,7 @@ async fn upload_to_webdav(
                 let overall_percent = 50 + upload_percent;
 
                 let speed_str = format_speed(speed);
-                let progress = BackupProgress {
-                    task_id: task_id_clone.clone(),
-                    percent: overall_percent,
-                    current_file: format!("正在上传: {} ({})", remote_file_name_str, speed_str),
-                    status: "running".to_string(),
-                    error: None,
-                };
-                let _ = app_clone.emit("backup:progress", progress);
+                progress(overall_percent, &format!("正在上传: {} ({})", remote_file_name_str, speed_str), "running", None);
             }
         }
     });
@@ -376,13 +388,7 @@ async fn upload_to_webdav(
         attempts += 1;
         if attempts > 1 {
             let msg = format!("上传出错，5秒后进行第 {}/{} 次重试...", attempts - 1, max_attempts - 1);
-            let _ = app.emit("backup:progress", BackupProgress {
-                task_id: task_id.clone(),
-                percent: 50,
-                current_file: msg,
-                status: "running".to_string(),
-                error: None,
-            });
+            report(50, &msg, "running", None);
             tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
         }
 
@@ -781,3 +787,6 @@ mod tests {
         fs::remove_dir(dir).unwrap();
     }
 }
+
+#[cfg(all(test, windows))]
+mod upload_tests;

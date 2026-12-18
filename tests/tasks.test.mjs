@@ -31,3 +31,10 @@ test("拒绝调度器不支持的语法和越界值", () => {
     assert.equal(validSchedule(cron), false, cron);
   }
 });
+
+test("WebDAV 上传模式在手动执行和持久化时保留", () => {
+  for (const uploadMode of ["smart", "memory", "compatible"]) {
+    const task = { destination: { type: "webdav", path: "/", uploadMode }, status: "running" };
+    assert.equal(taskConfig(task).destination.uploadMode, uploadMode);
+  }
+});

@@ -73,7 +73,7 @@ export default function App() {
     changeTasks(prev => prev.map(task => task.id !== progress.taskId ? task : {
       ...task,
       status: progress.status,
-      progress: progress.status === "running"
+      progress: progress.status === "running" || progress.status === "error"
         ? { percent: progress.percent, currentFile: progress.currentFile }
         : undefined,
       lastBackup: completed ? new Date().toLocaleString() : task.lastBackup,

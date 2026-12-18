@@ -1,3 +1,5 @@
+import { UploadModeSelect } from "./UploadModeSelect";
+import type { UploadMode } from "../global";
 import { useState, useEffect } from "react";
 
 import { Task } from "../App";
@@ -35,6 +37,7 @@ export function SettingsPanel({
 
   // Configuration backup states
   const [configEnabled, setConfigEnabled] = useState(false);
+  const uploadMode = configBackupTask?.destination.uploadMode ?? "smart";
   const [destType, setDestType] = useState<"local" | "webdav">("local");
   const [localPath, setLocalPath] = useState<string>("");
   const [selectedWebdavId, setSelectedWebdavId] = useState<string>("");
@@ -117,7 +120,8 @@ export function SettingsPanel({
     locPath: string,
     freq: "daily" | "weekly" | "manual",
     hour: number,
-    dow: number
+    dow: number,
+    mode: UploadMode = uploadMode
   ) => {
     if (!enabled) {
       onSaveConfigBackup(null);
@@ -131,6 +135,7 @@ export function SettingsPanel({
       dest = {
         type: "webdav",
         path: "",
+        uploadMode: mode,
         webdavUrl: preset.url,
         webdavUser: preset.username,
         webdavPassword: preset.password
@@ -477,6 +482,9 @@ export function SettingsPanel({
                       <p className="text-xs text-amber-400">⚠️ 请先在下方添加 WebDAV 预设，然后选择它来保存配置备份。</p>
                     ) : (
                       <>
+                        <UploadModeSelect format="zip" value={uploadMode} onChange={mode =>
+                          handleSaveConfigBackup(configEnabled, destType, selectedWebdavId, localPath, backupFrequency, backupHour, backupDayOfWeek, mode)
+                        } />
                         <label className="text-xs text-gray-400">选择 WebDAV 备份目的地</label>
                         <select
                           value={selectedWebdavId}
@@ -570,14 +578,14 @@ export function SettingsPanel({
                         )}
                         {configBackupTask?.status === "running" && (
                           <p className="text-[11px] text-blue-400 animate-pulse mt-0.5">
-                            正在备份中... {configBackupTask.progress?.percent !== undefined ? `${configBackupTask.progress.percent}%` : ""}
+                            {configBackupTask.progress?.currentFile || "正在备份中..."}
                           </p>
                         )}
                         {configBackupTask?.status === "completed" && (
                           <p className="text-[11px] text-green-400 mt-0.5">上次备份成功</p>
                         )}
                         {configBackupTask?.status === "error" && (
-                          <p className="text-[11px] text-red-400 mt-0.5">上次备份失败</p>
+                          <p className="text-[11px] text-red-400 mt-0.5">{configBackupTask.progress?.currentFile || "上次备份失败"}</p>
                         )}
                       </div>
 

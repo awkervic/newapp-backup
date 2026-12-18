@@ -1,3 +1,4 @@
+export type UploadMode = "smart" | "memory" | "compatible";
 export interface BackupTaskConfig {
   id: string;
   name: string;
@@ -5,6 +6,7 @@ export interface BackupTaskConfig {
   destination: {
     type: "local" | "webdav";
     path: string;
+    uploadMode?: UploadMode;
     webdavUrl?: string;
     webdavUser?: string;
     webdavPassword?: string;
